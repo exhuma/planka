@@ -29,6 +29,8 @@ module.exports = {
     const exp = iat + expiresIn;
 
     const payload = {
+      iss: sails.config.custom.jwtIssuer,
+      aud: sails.config.custom.jwtAudience,
       iat,
       exp,
       sub: inputs.subject,

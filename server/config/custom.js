@@ -101,6 +101,30 @@ module.exports.custom = {
     sails.config.environment === 'production' ? baseUrl : 'http://localhost:3000'
   }/oidc-callback`,
 
+  /* JWT verification */
+
+  // PEM-encoded public key (RS*, PS*, or EC*) for asymmetric JWT verification.
+  // Takes precedence over JWT_JWKS_URI when both are set.
+  jwtPublicKey: process.env.JWT_PUBLIC_KEY || null,
+
+  // URL of a JWKS endpoint whose public keys are used to verify JWT signatures.
+  // Ignored when JWT_PUBLIC_KEY is also set.
+  jwtJwksUri: process.env.JWT_JWKS_URI || null,
+
+  // Audience (`aud` claim) stamped into every issued token and enforced on every
+  // verification. Resolution order:
+  //   1. JWT_AUDIENCE   — explicit operator override
+  //   2. OIDC_CLIENT_ID — natural audience for deployments fronted by an IdP;
+  //                       external tokens from the IdP carry the client_id as `aud`
+  //   3. baseUrl        — stable per-installation fallback when OIDC is not in use
+  jwtAudience: process.env.JWT_AUDIENCE || process.env.OIDC_CLIENT_ID || baseUrl,
+
+  // Issuer (`iss` claim) stamped into every issued token and enforced on every
+  // verification. Resolution order:
+  //   1. JWT_ISSUER — explicit operator override
+  //   2. baseUrl    — stable per-installation fallback
+  jwtIssuer: process.env.JWT_ISSUER || baseUrl,
+
   smtpHost: process.env.SMTP_HOST,
   smtpPort: process.env.SMTP_PORT || 587,
   smtpName: process.env.SMTP_NAME,
