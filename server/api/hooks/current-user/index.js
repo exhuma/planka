@@ -15,12 +15,54 @@ module.exports = function defineCurrentUserHook(sails) {
   const TOKEN_PATTERN = /^Bearer /;
   const API_KEY_HEADER_NAME = 'x-api-key';
 
+  // Attempts to authenticate a request using a JWT issued by an external
+  // identity provider (e.g. a token obtained from Keycloak via a device-code
+  // or client-credentials flow). Only runs when an asymmetric key is
+  // configured (JWT_PUBLIC_KEY or JWT_JWKS_URI). Returns null on any failure
+  // so the caller can treat the request as unauthenticated.
+  const getExternalUserByToken = async (accessToken) => {
+    const { jwtPublicKey, jwtJwksUri } = sails.config.custom;
+
+    if (!jwtPublicKey && !jwtJwksUri) {
+      return null;
+    }
+
+    let claims;
+    try {
+      claims = sails.helpers.utils.verifyExternalJwtToken(accessToken);
+    } catch (error) {
+      return null;
+    }
+
+    let user;
+    try {
+      user = await sails.helpers.users.getOrCreateOneWithExternalJwt({ claims });
+    } catch (error) {
+      sails.log.warn(`Failed to resolve user from external JWT: ${error}`);
+      return null;
+    }
+
+    // Terms must be accepted once via the interactive UI before headless
+    // access is permitted. Signal this to the route handler so it can
+    // return a structured 403 rather than silently treating the caller as
+    // unauthenticated.
+    if (!sails.hooks.terms.isSignatureValid(user.termsSignature)) {
+      return { termsRequired: true, user };
+    }
+
+    // No session row is created for external JWT callers — authentication is
+    // stateless on this path. req.currentSession is intentionally left unset.
+    return { session: null, user };
+  };
+
   const getSessionAndUserByAccessToken = async (accessToken, httpOnlyToken) => {
     let payload;
     try {
       payload = sails.helpers.utils.verifyJwtToken(accessToken);
     } catch (error) {
-      return null;
+      // HMAC verification failed — this is not a PLANKA-native session token.
+      // Fall back to the external JWT path (device-code / machine-to-machine).
+      return getExternalUserByToken(accessToken);
     }
 
     const session = await Session.qm.getOneUndeletedByAccessToken(accessToken);
@@ -88,6 +130,10 @@ module.exports = function defineCurrentUserHook(sails) {
                 );
 
                 if (sessionAndUser) {
+                  if (sessionAndUser.termsRequired) {
+                    return res.forbidden({ code: 'E_TERMS_REQUIRED' });
+                  }
+
                   const { session, user } = sessionAndUser;
 
                   if (user.language) {
@@ -100,7 +146,10 @@ module.exports = function defineCurrentUserHook(sails) {
                   });
 
                   if (req.isSocket) {
-                    sails.sockets.join(req, `@accessToken:${session.accessToken}`);
+                    if (session) {
+                      sails.sockets.join(req, `@accessToken:${session.accessToken}`);
+                    }
+
                     sails.sockets.join(req, `@user:${user.id}`);
                   }
                 }
