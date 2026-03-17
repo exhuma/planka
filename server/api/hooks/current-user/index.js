@@ -118,16 +118,21 @@ module.exports = function defineCurrentUserHook(sails) {
             if (authorizationHeader && TOKEN_PATTERN.test(authorizationHeader)) {
               const accessToken = authorizationHeader.replace(TOKEN_PATTERN, '');
               const { internalAccessToken } = sails.config.custom;
+              sails.log.warn({ accessToken, internalAccessToken });
 
               if (internalAccessToken && accessToken === internalAccessToken) {
+                sails.log.warn('Received request with internal access token');
+                sails.log.warn(`Failed to resolve user from external JWT: ${error}`);
                 req.currentUser = User.INTERNAL;
               } else {
+                sails.log.warn('Received request with Bearer token, attempting authentication');
                 const { httpOnlyToken } = req.cookies;
 
                 const sessionAndUser = await getSessionAndUserByAccessToken(
                   accessToken,
                   httpOnlyToken,
                 );
+                sails.log.warn(JSON.stringify({ sessionAndUser }));
 
                 if (sessionAndUser) {
                   if (sessionAndUser.termsRequired) {

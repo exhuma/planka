@@ -1,0 +1,168 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# Planka local-dev stack with Keycloak for OIDC testing
+#
+# Networking solution
+# ───────────────────
+# Keycloak is configured with hostname  keycloak.127.0.0.1.nip.io
+# (nip.io is a public wildcard DNS that resolves *.127.0.0.1.nip.io → 127.0.0.1)
+#
+# From the host browser : keycloak.127.0.0.1.nip.io:8080
+#                         → nip.io DNS → 127.0.0.1 → published port 8080 ✓
+#
+# From inside the Planka container : keycloak.127.0.0.1.nip.io:8080
+#                                    → Docker's embedded DNS resolves the network
+#                                      alias to the Keycloak container directly,
+#                                      before nip.io is ever consulted ✓
+#
+# Result : the iss claim in every Keycloak-issued JWT is
+#          http://keycloak.127.0.0.1.nip.io:8080/realms/planka
+#          and that URL is reachable with the same name from both sides.
+#
+# No /etc/hosts changes required.
+#
+# Build
+# ─────
+#   docker compose build          (first time or after source changes)
+#   docker compose up -d
+#
+# Planka   : http://localhost:1337
+# Keycloak : http://keycloak.127.0.0.1.nip.io:8080  (admin: admin / admin)
+#
+# Default Planka admin : admin@planka.local / adminadminadmin
+#
+# Pre-configured Keycloak test accounts
+# ─────────────────────────────────────
+#   testadmin / testadmin  →  member of planka-admin group  → PLANKA Admin role
+#   testuser  / testuser   →  member of planka-users group  → PLANKA Board User role
+# ─────────────────────────────────────────────────────────────────────────────
+
+services:
+  # ── PostgreSQL ─────────────────────────────────────────────────────────────
+  postgres:
+    image: postgres:16-alpine
+    restart: on-failure
+    environment:
+      POSTGRES_DB: planka
+      POSTGRES_PASSWORD: planka
+      POSTGRES_USER: postgres
+    volumes:
+      - db-data:/var/lib/postgresql/data
+      - ./postgres/init-db.sh:/docker-entrypoint-initdb.d/init-db.sh:ro
+    networks:
+      - planka-net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d planka"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  # ── Keycloak ───────────────────────────────────────────────────────────────
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.5
+    command: start-dev --import-realm
+    restart: on-failure
+    environment:
+      # Admin credentials for the Keycloak web console
+      KEYCLOAK_ADMIN: admin
+      KEYCLOAK_ADMIN_PASSWORD: admin
+
+      # Use the shared postgres instance (separate keycloak database)
+      KC_DB: postgres
+      KC_DB_URL: jdbc:postgresql://postgres:5432/keycloak
+      KC_DB_USERNAME: postgres
+      KC_DB_PASSWORD: planka
+
+      # Set the canonical hostname to the nip.io address.
+      # All tokens will carry iss=http://keycloak.127.0.0.1.nip.io:8080/realms/<realm>
+      # From the Planka container, Docker DNS resolves this alias to the
+      # Keycloak container directly (see networks section below).
+      KC_HOSTNAME: http://keycloak.127.0.0.1.nip.io:8080
+      KC_HTTP_PORT: "8080"
+      # XXX KC_HTTP_ENABLED: "true"
+      KC_HEALTH_ENABLED: "true"
+
+      # Allow realm import to overwrite on every start (useful while iterating
+      # on realm-export.json; remove if you want import-once semantics).
+      KC_IMPORT_REALM_OVERWRITE: "true"
+    volumes:
+      - ./keycloak:/opt/keycloak/data/import:ro
+      - keycloak-data:/opt/keycloak/data
+    ports:
+      - "8080:8080"
+    networks:
+      planka-net:
+        # The alias makes keycloak.127.0.0.1.nip.io resolvable from other
+        # containers via Docker's embedded DNS.
+        aliases:
+          - keycloak.127.0.0.1.nip.io
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:9000/health/ready"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 60s
+
+  # ── Planka ────────────────────────────────────────────────────────────────
+  planka:
+    build:
+      # Build context is the repository root so the Dockerfile can reference
+      # server/, client/, LICENSES/, etc. directly.
+      context: ..
+      dockerfile: local-dev/Dockerfile
+    restart: on-failure
+    environment:
+      BASE_URL: http://localhost:1337
+      DATABASE_URL: postgresql://postgres:planka@postgres:5432/planka
+      SECRET_KEY: local-dev-secret-key-change-for-production
+
+      # First-run admin account (only used if no admin exists yet)
+      DEFAULT_ADMIN_EMAIL: admin@planka.local
+      DEFAULT_ADMIN_PASSWORD: adminadminadmin
+      DEFAULT_ADMIN_NAME: Local Admin
+      DEFAULT_ADMIN_USERNAME: admin
+
+      # ── Interactive OIDC login (browser flow) ──────────────────────────────
+      # The OIDC discovery URL is the Keycloak realm URL.
+      # From inside the Planka container, Docker DNS resolves the nip.io
+      # hostname via the network alias → no routing to 127.0.0.1.
+      OIDC_ISSUER: http://keycloak.127.0.0.1.nip.io:8080/realms/planka
+      OIDC_CLIENT_ID: planka
+      OIDC_CLIENT_SECRET: planka-client-secret
+      OIDC_SCOPES: openid profile email
+      OIDC_ROLES_ATTRIBUTE: groups
+      OIDC_ADMIN_ROLES: planka-admin
+
+      # ── Headless / machine-to-machine JWT verification ─────────────────────
+      # JWT_ISSUER must match the iss claim in tokens Keycloak issues.
+      # JWT_AUDIENCE must match the aud claim (Keycloak sets it to the client ID).
+      # JWT_JWKS_URI is fetched internally; Docker DNS resolves the alias.
+      JWT_ISSUER: http://keycloak.127.0.0.1.nip.io:8080/realms/planka
+      JWT_AUDIENCE: planka
+      JWT_JWKS_URI: http://keycloak.127.0.0.1.nip.io:8080/realms/planka/protocol/openid-connect/certs
+
+      # Disable the Squid outgoing proxy – not needed for local dev.
+      OUTGOING_BLOCKED_HOSTS: ""
+    ports:
+      - "1337:1337"
+    volumes:
+      - planka-data:/app/data
+    networks:
+      - planka-net
+    depends_on:
+      postgres:
+        condition: service_healthy
+      # XXX keycloak:
+      # XXX   condition: service_healthy
+
+networks:
+  planka-net:
+    driver: bridge
+
+volumes:
+  db-data:
+  keycloak-data:
+  planka-data:

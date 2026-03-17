@@ -72,6 +72,7 @@ module.exports = function defineJwtHook(sails) {
     let jwks;
     try {
       jwks = await fetchJwks(uri);
+      sails.log.debug(`JWT hook: Fetched JWKS from ${uri}: ${JSON.stringify(jwks)}`);
     } catch (error) {
       sails.log.warn(`JWT hook: Failed to fetch JWKS from ${uri}: ${error.message}`);
       return false;
